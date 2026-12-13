@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip=PulseBar-${TAG}-macOS-universal.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Build Universal macOS App (arm64 + x86_64)
+        run: |
+          chmod +x build_app.sh
+          ./build_app.sh --universal --version "${{ steps.meta.outputs.tag }}"
+          lipo -info FitbitHR.app/Contents/MacOS/FitbitHR
+
+      - name: Package ZIP & SHA-256 checksum
+        run: |
+          ZIP_NAME="${{ steps.meta.outputs.zip }}"
+          ditto -c -k --sequesterRsrc --keepParent FitbitHR.app "${ZIP_NAME}"
+          shasum -a 256 "${ZIP_NAME}" > "${ZIP_NAME}.sha256"
+          cat "${ZIP_NAME}.sha256"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: |
+            ### Download & Install (macOS 13+ — Apple Silicon & Intel)
+            1. Download **`PulseBar-${{ steps.meta.outputs.tag }}-macOS-universal.zip`** below and unzip it.
+            2. Drag **`FitbitHR.app`** into **`/Applications`**.
+            3. **First launch (unsigned open-source build):** If macOS Gatekeeper warns about an unverified developer, go to **System Settings → Privacy & Security → Open Anyway**, or run:
+               ```bash
+               xattr -cr /Applications/FitbitHR.app
+               ```
+            4. Click **Allow** when prompted for Bluetooth access.
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_NAME="${{ steps.meta.outputs.zip }}"
+          gh release create "${TAG}" \
+            "${ZIP_NAME}" \
+            "${ZIP_NAME}.sha256" \
+            --title "PulseBar ${TAG}" \
+            --notes "${RELEASE_NOTES}" \
+            --generate-notes

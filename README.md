@@ -68,7 +68,21 @@ Works with any Bluetooth Low Energy device that broadcasts the standard Bluetoot
 
 ---
 
-## Build & Run
+## Download
+
+Grab the latest pre-built **Universal macOS app** (Apple Silicon & Intel, macOS 13+) from [GitHub Releases](https://github.com/gmkanat/pulsebar/releases/latest):
+
+1. Download **`PulseBar-<version>-macOS-universal.zip`** and unzip it.
+2. Move **`FitbitHR.app`** to **`/Applications`**.
+3. **First launch:** Because releases are ad-hoc signed (open-source, no paid Apple Developer cert), macOS Gatekeeper may warn on first open. Click **Open Anyway** in **System Settings → Privacy & Security**, or run:
+   ```bash
+   xattr -cr /Applications/FitbitHR.app
+   ```
+4. Click **Allow** when prompted for Bluetooth access.
+
+---
+
+## Build from Source
 
 Requires **macOS 13 (Ventura) or later** and Xcode Command Line Tools (`xcode-select --install`).
 
