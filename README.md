@@ -37,7 +37,7 @@
 
 ## Features
 
-- **Live Menu Bar BPM** — Displays your real-time heart rate (`♥ 128`) directly in the macOS menu bar with zero redraws when steady.
+- **Live Menu Bar BPM** — Displays your real-time heart rate (`♥ 128`) directly in the macOS menu bar, collapsing to a clean heart icon (`♡`) when disconnected or while the floating overlay is active.
 - **Real-Time Sparkline & Stats** — Smooth Swift Charts trend graph with O(1) session **Min / Avg / Max** tracking.
 - **Heart Rate Zones** — Automatic zone color & badge (**Resting**, **Warm-up**, **Fat Burn**, **Cardio**, **Peak**).
 - **Floating Full-Screen Overlay** — Always-on-top translucent HUD pill that stays visible over full-screen apps and videos, with adjustable opacity, draggable position, and **click-through lock** mode.
@@ -47,7 +47,6 @@
   - **20-second connect & scan timeouts** so CoreBluetooth never hangs in the background.
   - **Automatic disconnect on macOS sleep** (`willSleepNotification`) to prevent `bluetooth-pcie` wake loops.
 - **One-Click Reconnect** — Remembers your last heart rate monitor for instant manual reconnection.
-- **Demo Mode** — Preview the live chart, zones, and floating overlay without a sensor paired.
 - **Zero External Dependencies** — Pure SwiftUI, Swift Charts, AppKit, and CoreBluetooth.
 
 ---
@@ -74,6 +73,8 @@ Works with any Bluetooth Low Energy device that broadcasts the standard Bluetoot
 Requires **macOS 13 (Ventura) or later** and Xcode Command Line Tools (`xcode-select --install`).
 
 ```bash
+git clone https://github.com/gmkanat/pulsebar.git
+cd pulsebar
 git clone https://github.com/gmkanat/pulsebar.git
 cd pulsebar
 chmod +x build_app.sh

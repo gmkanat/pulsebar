@@ -1,92 +1,129 @@
 import AppKit
 import CoreBluetooth
-import Foundation
 import Combine
+import Foundation
 
 /// Ultra-lightweight observable slice used by MenuBarLabel and OverlayPillView.
 /// Only publishes when the displayed BPM or Zone actually changes — zero wakeups when steady.
 final class LiveDisplayState: ObservableObject {
-    @Published fileprivate(set) var bpm: Int?
-    @Published fileprivate(set) var zone: HeartRateZone?
+    @Published private(set) var bpm: Int?
+    @Published private(set) var zone: HeartRateZone?
 
     fileprivate func update(bpm newBPM: Int?, zone newZone: HeartRateZone?) {
-        if bpm != newBPM {
-            bpm = newBPM
+        if bpm != newBPM { bpm = newBPM }
+        if zone != newZone { zone = newZone }
+    }
+}
+
+/// Encapsulates rolling heart-rate history and O(1) running Min / Avg / Max stats.
+private struct SessionHistory {
+    private(set) var samples: [HeartRateSample] = []
+    private(set) var minBPM: Int?
+    private(set) var maxBPM: Int?
+    private(set) var avgBPM: Int?
+
+    private var sum = 0
+    private let capacity: Int
+
+    init(capacity: Int = 300) {
+        self.capacity = capacity
+        samples.reserveCapacity(capacity)
+    }
+
+    mutating func append(bpm: Int) {
+        samples.append(HeartRateSample(timestamp: Date(), bpm: bpm))
+        sum += bpm
+
+        if samples.count > capacity {
+            let evicted = samples.removeFirst()
+            sum -= evicted.bpm
+            if evicted.bpm == minBPM || evicted.bpm == maxBPM {
+                recomputeExtremes()
+            }
         }
-        if zone != newZone {
-            zone = newZone
+
+        minBPM = minBPM.map { min($0, bpm) } ?? bpm
+        maxBPM = maxBPM.map { max($0, bpm) } ?? bpm
+        avgBPM = Int(round(Double(sum) / Double(samples.count)))
+    }
+
+    mutating func clear() {
+        samples.removeAll(keepingCapacity: true)
+        sum = 0
+        minBPM = nil
+        maxBPM = nil
+        avgBPM = nil
+    }
+
+    private mutating func recomputeExtremes() {
+        var lo = Int.max
+        var hi = Int.min
+        for sample in samples {
+            if sample.bpm < lo { lo = sample.bpm }
+            if sample.bpm > hi { hi = sample.bpm }
         }
+        minBPM = lo == Int.max ? nil : lo
+        maxBPM = hi == Int.min ? nil : hi
     }
 }
 
 final class HeartRateManager: NSObject, ObservableObject {
-    // Standard Bluetooth SIG UUIDs
+    // Standard Bluetooth SIG Heart Rate Service & Measurement UUIDs
     static let heartRateServiceUUID = CBUUID(string: "180D")
     static let heartRateMeasurementUUID = CBUUID(string: "2A37")
-    static let batteryServiceUUID = CBUUID(string: "180F")
-    static let batteryLevelUUID = CBUUID(string: "2A19")
+    static let sessionDurationSeconds: TimeInterval = 3600 // 1 hour auto-disconnect
 
     private static let lastDeviceUUIDKey = "FitbitHR.lastDeviceUUID"
     private static let lastDeviceNameKey = "FitbitHR.lastDeviceName"
     private static let maxHRKey = "FitbitHR.maxHR"
     private static let scanTimeoutSeconds: TimeInterval = 20
     private static let connectTimeoutSeconds: TimeInterval = 20
-    static let sessionDurationSeconds: TimeInterval = 3600 // 1 hour auto-disconnect
 
     /// Observed by MenuBarLabel & OverlayPillView for minimal redraws
     let liveDisplay = LiveDisplayState()
 
     /// Observed by PopoverView
-    @Published var connectionState: ConnectionState = .disconnected
-    @Published var samples: [HeartRateSample] = []
-    @Published var discoveredDevices: [DiscoveredDevice] = []
-    @Published var batteryLevel: Int?
-    @Published var batteryServiceAvailable: Bool?
-    @Published var sensorContactDetected: Bool?
-    @Published var minBPM: Int?
-    @Published var maxBPM: Int?
-    @Published var avgBPM: Int?
-    @Published var showAllBLEDevices: Bool = false {
+    @Published private(set) var connectionState: ConnectionState = .disconnected
+    @Published private(set) var samples: [HeartRateSample] = []
+    @Published private(set) var discoveredDevices: [DiscoveredDevice] = []
+    @Published private(set) var sensorContactDetected: Bool?
+    @Published private(set) var minBPM: Int?
+    @Published private(set) var maxBPM: Int?
+    @Published private(set) var avgBPM: Int?
+    @Published private(set) var sessionEndDate: Date?
+    @Published private(set) var lastDeviceName: String?
+
+    @Published var showAllBLEDevices = false {
         didSet {
-            if isScanning {
-                stopScanning()
-                startScanning()
-            }
-        }
-    }
-    @Published var isDemoMode: Bool = false
-    @Published var sessionEndDate: Date?
-    @Published var lastDeviceName: String?
-    @Published var maxHR: Int {
-        didSet {
-            UserDefaults.standard.set(maxHR, forKey: Self.maxHRKey)
-            if let bpm = liveDisplay.bpm {
-                liveDisplay.update(bpm: bpm, zone: HeartRateZone.forBPM(bpm, maxHR: maxHR))
+            let includeAll = showAllBLEDevices
+            bleQueue.async { [weak self] in
+                guard let self else { return }
+                self.includeAllBLEDevices = includeAll
+                if self.isScanning {
+                    self.stopScanningOnBLEQueue()
+                    self.startScanningOnBLEQueue()
+                }
             }
         }
     }
 
-    /// True only while the menu bar popover is actually open on screen.
-    /// When false, chart samples are buffered in memory without triggering SwiftUI diffs.
+    private let maxHR: Int
     private var isPopoverOpen = false
-    private var bufferedSamples: [HeartRateSample] = []
-    private var sampleSum: Int = 0
-    private var sampleCount: Int = 0
-    private let maxSamples = 300
+    private var history = SessionHistory(capacity: 300)
 
+    // CoreBluetooth state — strictly accessed on `bleQueue`
     private let bleQueue = DispatchQueue(label: "com.local.FitbitHR.ble", qos: .utility)
     private var centralManager: CBCentralManager!
     private var peripheralsByID: [UUID: CBPeripheral] = [:]
     private var connectedPeripheral: CBPeripheral?
-    private var batteryCharacteristic: CBCharacteristic?
     private var isScanning = false
+    private var includeAllBLEDevices = false
     private var shouldAutoReconnect = false
+    private var sessionDeadline: Date?
     private var scanTimeoutWorkItem: DispatchWorkItem?
     private var connectTimeoutWorkItem: DispatchWorkItem?
     private var sessionTimeoutWorkItem: DispatchWorkItem?
-    private var sessionDeadline: Date?
-    private var demoTimer: Timer?
-    private var demoBPM: Double = 72.0
+
     private var sleepObservers: [NSObjectProtocol] = []
 
     override init() {
@@ -96,7 +133,6 @@ final class HeartRateManager: NSObject, ObservableObject {
             self.lastDeviceName = UserDefaults.standard.string(forKey: Self.lastDeviceNameKey) ?? "Fitbit Air"
         }
         super.init()
-        bufferedSamples.reserveCapacity(maxSamples)
         centralManager = CBCentralManager(delegate: self, queue: bleQueue)
         observeSystemSleep()
     }
@@ -105,6 +141,9 @@ final class HeartRateManager: NSObject, ObservableObject {
         for observer in sleepObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
+        scanTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem?.cancel()
+        sessionTimeoutWorkItem?.cancel()
     }
 
     // MARK: - Popover Lifecycle (Lazy Chart Updates)
@@ -112,98 +151,38 @@ final class HeartRateManager: NSObject, ObservableObject {
     func setPopoverOpen(_ open: Bool) {
         isPopoverOpen = open
         if open {
-            // Sync buffered history to SwiftUI chart once when opened
-            samples = bufferedSamples
-            refreshBatteryLevel()
-        }
-    }
-
-    func refreshBatteryLevel() {
-        guard !isDemoMode else { return }
-        bleQueue.async { [weak self] in
-            guard let self = self,
-                  let peripheral = self.connectedPeripheral,
-                  peripheral.state == .connected,
-                  let batteryChar = self.batteryCharacteristic else { return }
-            peripheral.readValue(for: batteryChar)
+            samples = history.samples
         }
     }
 
     // MARK: - Public Controls
 
     func startScanning() {
-        guard !isDemoMode else { return }
-        let includeAll = showAllBLEDevices
-
         bleQueue.async { [weak self] in
-            guard let self = self else { return }
-            guard self.centralManager.state == .poweredOn else {
-                self.updateStateForCentral(self.centralManager.state)
-                return
-            }
-
-            self.isScanning = true
-            DispatchQueue.main.async {
-                self.discoveredDevices.removeAll()
-                if !self.connectionState.isConnected {
-                    self.connectionState = .scanning
-                }
-            }
-
-            let systemConnected = self.centralManager.retrieveConnectedPeripherals(withServices: [Self.heartRateServiceUUID])
-            for peripheral in systemConnected {
-                self.registerDiscovered(peripheral: peripheral, rssi: -50, advertisesHR: true, includeAll: includeAll)
-            }
-
-            let services: [CBUUID]? = includeAll ? nil : [Self.heartRateServiceUUID]
-            self.centralManager.scanForPeripherals(
-                withServices: services,
-                options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
-            )
-
-            // Auto-stop scanning after 20s to save Mac Bluetooth radio battery
-            self.scanTimeoutWorkItem?.cancel()
-            let timeout = DispatchWorkItem { [weak self] in
-                self?.stopScanning()
-            }
-            self.scanTimeoutWorkItem = timeout
-            self.bleQueue.asyncAfter(deadline: .now() + Self.scanTimeoutSeconds, execute: timeout)
+            self?.startScanningOnBLEQueue()
         }
     }
 
     func stopScanning() {
         bleQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.scanTimeoutWorkItem?.cancel()
-            self.scanTimeoutWorkItem = nil
-            self.isScanning = false
-            if self.centralManager.state == .poweredOn {
-                self.centralManager.stopScan()
-            }
-            DispatchQueue.main.async {
-                if case .scanning = self.connectionState {
-                    self.connectionState = .disconnected
-                }
-            }
+            self?.stopScanningOnBLEQueue()
         }
     }
 
     func connect(to device: DiscoveredDevice) {
-        stopDemoMode()
         UserDefaults.standard.set(device.id.uuidString, forKey: Self.lastDeviceUUIDKey)
         UserDefaults.standard.set(device.name, forKey: Self.lastDeviceNameKey)
         lastDeviceName = device.name
 
         bleQueue.async { [weak self] in
-            guard let self = self, let peripheral = self.peripheralsByID[device.id] else { return }
+            guard let self, let peripheral = self.peripheralsByID[device.id] else { return }
             self.beginManualConnection(to: peripheral, displayName: device.name)
         }
     }
 
     func connectToLastDevice() {
-        stopDemoMode()
         bleQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
             guard self.centralManager.state == .poweredOn else {
                 self.updateStateForCentral(self.centralManager.state)
                 return
@@ -211,7 +190,7 @@ final class HeartRateManager: NSObject, ObservableObject {
             guard let savedIDString = UserDefaults.standard.string(forKey: Self.lastDeviceUUIDKey),
                   let savedUUID = UUID(uuidString: savedIDString),
                   let peripheral = self.centralManager.retrievePeripherals(withIdentifiers: [savedUUID]).first else {
-                self.startScanning()
+                self.startScanningOnBLEQueue()
                 return
             }
             self.peripheralsByID[peripheral.identifier] = peripheral
@@ -220,17 +199,95 @@ final class HeartRateManager: NSObject, ObservableObject {
         }
     }
 
-    /// Must be called on `bleQueue`. Starts a 1-hour session and connects to `peripheral`.
-    private func beginManualConnection(to peripheral: CBPeripheral, displayName: String) {
-        shouldAutoReconnect = true
+    func disconnect() {
+        bleQueue.async { [weak self] in
+            self?.disconnectOnBLEQueue()
+        }
+    }
+
+    func clearHistory() {
+        history.clear()
+        samples.removeAll(keepingCapacity: true)
+        minBPM = nil
+        maxBPM = nil
+        avgBPM = nil
+    }
+
+    // MARK: - System Sleep
+
+    private func observeSystemSleep() {
+        let nc = NSWorkspace.shared.notificationCenter
+
+        // Disconnect completely before macOS sleeps so BLE never triggers bluetooth-pcie wake loops
+        let willSleepObs = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.disconnect()
+        }
+
+        // Stop active scanning if the display sleeps
+        let screenSleepObs = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.stopScanning()
+        }
+
+        sleepObservers = [willSleepObs, screenSleepObs]
+    }
+
+    // MARK: - BLE Queue Operations
+
+    private func startScanningOnBLEQueue() {
+        guard centralManager.state == .poweredOn else {
+            updateStateForCentral(centralManager.state)
+            return
+        }
+
+        isScanning = true
+        let includeAll = includeAllBLEDevices
+
+        DispatchQueue.main.async {
+            self.discoveredDevices.removeAll()
+            if !self.connectionState.isConnected {
+                self.connectionState = .scanning
+            }
+        }
+
+        let systemConnected = centralManager.retrieveConnectedPeripherals(withServices: [Self.heartRateServiceUUID])
+        for peripheral in systemConnected {
+            registerDiscovered(peripheral: peripheral, rssi: -50, advertisesHR: true, includeAll: includeAll)
+        }
+
+        let services: [CBUUID]? = includeAll ? nil : [Self.heartRateServiceUUID]
+        centralManager.scanForPeripherals(
+            withServices: services,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+        )
+
+        scanTimeoutWorkItem?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.stopScanningOnBLEQueue()
+        }
+        scanTimeoutWorkItem = timeout
+        bleQueue.asyncAfter(deadline: .now() + Self.scanTimeoutSeconds, execute: timeout)
+    }
+
+    private func stopScanningOnBLEQueue() {
         scanTimeoutWorkItem?.cancel()
         scanTimeoutWorkItem = nil
+        guard isScanning else { return }
+
         isScanning = false
         if centralManager.state == .poweredOn {
             centralManager.stopScan()
         }
+        DispatchQueue.main.async {
+            if case .scanning = self.connectionState {
+                self.connectionState = .disconnected
+            }
+        }
+    }
 
-        // Cancel any previous peripheral before connecting
+    private func beginManualConnection(to peripheral: CBPeripheral, displayName: String) {
+        shouldAutoReconnect = true
+        stopScanningOnBLEQueue()
+
         if let existing = connectedPeripheral, existing.identifier != peripheral.identifier {
             centralManager.cancelPeripheralConnection(existing)
         }
@@ -247,7 +304,6 @@ final class HeartRateManager: NSObject, ObservableObject {
         centralManager.connect(peripheral, options: nil)
     }
 
-    /// Must be called on `bleQueue`. Automatically disconnects after 1 hour.
     private func startSessionTimer() {
         sessionTimeoutWorkItem?.cancel()
         let deadline = Date().addingTimeInterval(Self.sessionDurationSeconds)
@@ -264,11 +320,10 @@ final class HeartRateManager: NSObject, ObservableObject {
         }
     }
 
-    /// Must be called on `bleQueue`. Prevents CoreBluetooth `connect()` from hanging indefinitely.
     private func scheduleConnectTimeout(for peripheral: CBPeripheral) {
         connectTimeoutWorkItem?.cancel()
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
             if self.connectedPeripheral?.identifier == peripheral.identifier,
                peripheral.state != .connected {
                 self.disconnectOnBLEQueue()
@@ -278,14 +333,6 @@ final class HeartRateManager: NSObject, ObservableObject {
         bleQueue.asyncAfter(deadline: .now() + Self.connectTimeoutSeconds, execute: timeout)
     }
 
-    func disconnect() {
-        stopDemoMode()
-        bleQueue.async { [weak self] in
-            self?.disconnectOnBLEQueue()
-        }
-    }
-
-    /// Must be called on `bleQueue`. Stops all BLE activity and timers cleanly.
     private func disconnectOnBLEQueue() {
         shouldAutoReconnect = false
         sessionDeadline = nil
@@ -294,148 +341,27 @@ final class HeartRateManager: NSObject, ObservableObject {
         sessionTimeoutWorkItem = nil
         connectTimeoutWorkItem?.cancel()
         connectTimeoutWorkItem = nil
-        scanTimeoutWorkItem?.cancel()
-        scanTimeoutWorkItem = nil
-
-        if isScanning {
-            isScanning = false
-            if centralManager.state == .poweredOn {
-                centralManager.stopScan()
-            }
-        }
+        stopScanningOnBLEQueue()
 
         if let peripheral = connectedPeripheral {
             centralManager.cancelPeripheralConnection(peripheral)
         }
         connectedPeripheral = nil
-        batteryCharacteristic = nil
 
+        let isPoweredOn = centralManager.state == .poweredOn
         DispatchQueue.main.async {
             self.liveDisplay.update(bpm: nil, zone: nil)
-            self.batteryLevel = nil
-            self.batteryServiceAvailable = nil
             self.sensorContactDetected = nil
             self.sessionEndDate = nil
-            if self.centralManager.state == .poweredOn {
+            if isPoweredOn {
                 self.connectionState = .disconnected
             }
         }
     }
 
-    func clearHistory() {
-        bufferedSamples.removeAll(keepingCapacity: true)
-        sampleSum = 0
-        sampleCount = 0
-        samples.removeAll(keepingCapacity: true)
-        minBPM = nil
-        maxBPM = nil
-        avgBPM = nil
-    }
-
-    // MARK: - Demo Mode
-
-    func toggleDemoMode() {
-        if isDemoMode {
-            stopDemoMode()
-        } else {
-            startDemoMode()
-        }
-    }
-
-    private func startDemoMode() {
-        bleQueue.async { [weak self] in
-            guard let self = self else { return }
-            self.shouldAutoReconnect = false
-            if let peripheral = self.connectedPeripheral {
-                self.centralManager.cancelPeripheralConnection(peripheral)
-                self.connectedPeripheral = nil
-            }
-            self.scanTimeoutWorkItem?.cancel()
-            self.isScanning = false
-            if self.centralManager.state == .poweredOn {
-                self.centralManager.stopScan()
-            }
-        }
-
-        isDemoMode = true
-        connectionState = .connected("Fitbit Air (Demo)")
-        batteryLevel = 84
-        batteryServiceAvailable = true
-        sensorContactDetected = true
-        demoBPM = 72.0
-        clearHistory()
-        recordBPMOnMain(Int(demoBPM))
-
-        demoTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            guard let self = self else { return }
-            let delta = Double.random(in: -2.2...2.5)
-            self.demoBPM = min(max(self.demoBPM + delta, 58), 155)
-            self.recordBPMOnMain(Int(round(self.demoBPM)))
-        }
-        timer.tolerance = 0.2 // Allow macOS timer coalescing
-        demoTimer = timer
-    }
-
-    private func stopDemoMode() {
-        guard isDemoMode else { return }
-        demoTimer?.invalidate()
-        demoTimer = nil
-        isDemoMode = false
-        liveDisplay.update(bpm: nil, zone: nil)
-        batteryLevel = nil
-        batteryServiceAvailable = nil
-        sensorContactDetected = nil
-        clearHistory()
-        connectionState = .disconnected
-    }
-
-    // MARK: - System Sleep Power Saving
-
-    private func observeSystemSleep() {
-        let nc = NSWorkspace.shared.notificationCenter
-
-        // Disconnect completely before macOS sleeps so BLE never wakes bluetooth-pcie in a loop
-        let willSleepObs = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.disconnect()
-        }
-
-        let screenSleepObs = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            // Stop active scanning and pause demo timer when display sleeps
-            if self.isScanning {
-                self.stopScanning()
-            }
-            if self.isDemoMode {
-                self.demoTimer?.invalidate()
-                self.demoTimer = nil
-            }
-        }
-
-        let wakeObs = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self else { return }
-            if self.isDemoMode && self.demoTimer == nil {
-                let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                    guard let self = self else { return }
-                    let delta = Double.random(in: -2.2...2.5)
-                    self.demoBPM = min(max(self.demoBPM + delta, 58), 155)
-                    self.recordBPMOnMain(Int(round(self.demoBPM)))
-                }
-                timer.tolerance = 0.2
-                self.demoTimer = timer
-            }
-        }
-
-        sleepObservers = [willSleepObs, screenSleepObs, wakeObs]
-    }
-
-    // MARK: - Helpers
-
     private func registerDiscovered(peripheral: CBPeripheral, rssi: Int, advertisesHR: Bool, includeAll: Bool) {
         let name = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if includeAll && !advertisesHR && name.isEmpty {
-            return
-        }
+        if includeAll && !advertisesHR && name.isEmpty { return }
 
         let displayName = name.isEmpty ? "Unknown HR Sensor" : name
         peripheralsByID[peripheral.identifier] = peripheral
@@ -465,60 +391,22 @@ final class HeartRateManager: NSObject, ObservableObject {
     }
 
     /// Runs on main thread. Updates O(1) stats, liveDisplay (only on change), and chart (only when popover is open).
-    private func recordBPMOnMain(_ bpm: Int, contactDetected: Bool? = nil) {
-        guard bpm > 0 && bpm < 250 else { return }
+    private func recordBPMOnMain(_ bpm: Int, contactDetected: Bool?) {
+        guard (1..<250).contains(bpm) else { return }
 
         if let contact = contactDetected, sensorContactDetected != contact {
             sensorContactDetected = contact
         }
 
-        // 1. Update liveDisplay ONLY if bpm or zone changed -> zero SwiftUI work when steady
-        let newZone = HeartRateZone.forBPM(bpm, maxHR: maxHR)
-        liveDisplay.update(bpm: bpm, zone: newZone)
+        liveDisplay.update(bpm: bpm, zone: HeartRateZone.forBPM(bpm, maxHR: maxHR))
 
-        // 2. Append to history buffer & update O(1) stats
-        let sample = HeartRateSample(timestamp: Date(), bpm: bpm)
-        bufferedSamples.append(sample)
-        sampleSum += bpm
-        sampleCount += 1
+        history.append(bpm: bpm)
+        if minBPM != history.minBPM { minBPM = history.minBPM }
+        if maxBPM != history.maxBPM { maxBPM = history.maxBPM }
+        if avgBPM != history.avgBPM { avgBPM = history.avgBPM }
 
-        if bufferedSamples.count > maxSamples {
-            let removed = bufferedSamples.removeFirst()
-            sampleSum -= removed.bpm
-            sampleCount -= 1
-            // Only recompute min/max if the evicted sample was the current extreme
-            if removed.bpm == minBPM || removed.bpm == maxBPM {
-                var lo = Int.max
-                var hi = Int.min
-                for s in bufferedSamples {
-                    if s.bpm < lo { lo = s.bpm }
-                    if s.bpm > hi { hi = s.bpm }
-                }
-                minBPM = lo == Int.max ? nil : lo
-                maxBPM = hi == Int.min ? nil : hi
-            }
-        }
-
-        if let curMin = minBPM {
-            if bpm < curMin { minBPM = bpm }
-        } else {
-            minBPM = bpm
-        }
-
-        if let curMax = maxBPM {
-            if bpm > curMax { maxBPM = bpm }
-        } else {
-            maxBPM = bpm
-        }
-
-        let newAvg = sampleCount > 0 ? Int(round(Double(sampleSum) / Double(sampleCount))) : nil
-        if avgBPM != newAvg {
-            avgBPM = newAvg
-        }
-
-        // 3. Only trigger SwiftUI Chart diffing when the popover is actually visible!
         if isPopoverOpen {
-            samples = bufferedSamples
+            samples = history.samples
         }
     }
 
@@ -527,7 +415,7 @@ final class HeartRateManager: NSObject, ObservableObject {
         case .poweredOn:
             // Stay idle until the user explicitly clicks Connect or Scan
             DispatchQueue.main.async {
-                if !self.isDemoMode && !self.connectionState.isConnected {
+                if !self.connectionState.isConnected {
                     self.connectionState = .disconnected
                 }
             }
@@ -535,7 +423,6 @@ final class HeartRateManager: NSObject, ObservableObject {
             disconnectOnBLEQueue()
             DispatchQueue.main.async {
                 self.connectionState = .bluetoothOff
-                self.liveDisplay.update(bpm: nil, zone: nil)
             }
         case .unauthorized:
             DispatchQueue.main.async {
@@ -555,24 +442,23 @@ final class HeartRateManager: NSObject, ObservableObject {
     /// Parses the Bluetooth SIG Heart Rate Measurement characteristic (0x2A37).
     static func parseHeartRateMeasurement(_ data: Data) -> (bpm: Int, contactDetected: Bool?)? {
         guard data.count >= 2 else { return nil }
-        let bytes = [UInt8](data)
-        let flags = bytes[0]
+        let flags = data[data.startIndex]
 
         let is16Bit = (flags & 0x01) != 0
-        let contactBits = (flags >> 1) & 0x03
-        let contactDetected: Bool?
-        switch contactBits {
-        case 2: contactDetected = false
-        case 3: contactDetected = true
-        default: contactDetected = nil
+        let contactDetected: Bool? = switch (flags >> 1) & 0x03 {
+        case 2: false
+        case 3: true
+        default: nil
         }
 
         let bpm: Int
         if is16Bit {
-            guard bytes.count >= 3 else { return nil }
-            bpm = Int(UInt16(bytes[1]) | (UInt16(bytes[2]) << 8))
+            guard data.count >= 3 else { return nil }
+            let lo = UInt16(data[data.startIndex + 1])
+            let hi = UInt16(data[data.startIndex + 2])
+            bpm = Int(lo | (hi << 8))
         } else {
-            bpm = Int(bytes[1])
+            bpm = Int(data[data.startIndex + 1])
         }
 
         return (bpm, contactDetected)
@@ -595,7 +481,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
         let advertisedServices = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
         let advertisesHR = advertisedServices.contains(Self.heartRateServiceUUID)
         let rssiVal = RSSI.intValue == 127 ? -90 : RSSI.intValue
-        registerDiscovered(peripheral: peripheral, rssi: rssiVal, advertisesHR: advertisesHR, includeAll: showAllBLEDevices)
+        registerDiscovered(peripheral: peripheral, rssi: rssiVal, advertisesHR: advertisesHR, includeAll: includeAllBLEDevices)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -612,7 +498,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
             self.connectionState = .connected(name)
         }
         peripheral.delegate = self
-        peripheral.discoverServices([Self.heartRateServiceUUID, Self.batteryServiceUUID])
+        peripheral.discoverServices([Self.heartRateServiceUUID])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -621,7 +507,7 @@ extension HeartRateManager: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         let withinSession = sessionDeadline.map { Date() < $0 } ?? false
-        if shouldAutoReconnect && withinSession && !isDemoMode && central.state == .poweredOn {
+        if shouldAutoReconnect && withinSession && central.state == .poweredOn {
             let name = peripheral.name ?? "Fitbit Air"
             scheduleConnectTimeout(for: peripheral)
             DispatchQueue.main.async {
@@ -641,17 +527,8 @@ extension HeartRateManager: CBCentralManagerDelegate {
 extension HeartRateManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard let services = peripheral.services else { return }
-        var foundBatteryService = false
-        for service in services {
-            if service.uuid == Self.heartRateServiceUUID {
-                peripheral.discoverCharacteristics([Self.heartRateMeasurementUUID], for: service)
-            } else if service.uuid == Self.batteryServiceUUID {
-                foundBatteryService = true
-                peripheral.discoverCharacteristics([Self.batteryLevelUUID], for: service)
-            }
-        }
-        DispatchQueue.main.async {
-            self.batteryServiceAvailable = foundBatteryService
+        for service in services where service.uuid == Self.heartRateServiceUUID {
+            peripheral.discoverCharacteristics([Self.heartRateMeasurementUUID], for: service)
         }
     }
 
@@ -661,16 +538,8 @@ extension HeartRateManager: CBPeripheralDelegate {
         error: Error?
     ) {
         guard let characteristics = service.characteristics else { return }
-        for characteristic in characteristics {
-            if characteristic.uuid == Self.heartRateMeasurementUUID {
-                peripheral.setNotifyValue(true, for: characteristic)
-            } else if characteristic.uuid == Self.batteryLevelUUID {
-                self.batteryCharacteristic = characteristic
-                peripheral.readValue(for: characteristic)
-                if characteristic.properties.contains(.notify) {
-                    peripheral.setNotifyValue(true, for: characteristic)
-                }
-            }
+        for characteristic in characteristics where characteristic.uuid == Self.heartRateMeasurementUUID {
+            peripheral.setNotifyValue(true, for: characteristic)
         }
     }
 
@@ -679,22 +548,12 @@ extension HeartRateManager: CBPeripheralDelegate {
         didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard let data = characteristic.value else { return }
+        guard characteristic.uuid == Self.heartRateMeasurementUUID,
+              let data = characteristic.value,
+              let parsed = Self.parseHeartRateMeasurement(data) else { return }
 
-        if characteristic.uuid == Self.heartRateMeasurementUUID {
-            // Parse on background utility queue
-            if let parsed = Self.parseHeartRateMeasurement(data) {
-                DispatchQueue.main.async {
-                    self.recordBPMOnMain(parsed.bpm, contactDetected: parsed.contactDetected)
-                }
-            }
-        } else if characteristic.uuid == Self.batteryLevelUUID, let firstByte = data.first {
-            let level = Int(firstByte)
-            DispatchQueue.main.async {
-                if self.batteryLevel != level {
-                    self.batteryLevel = level
-                }
-            }
+        DispatchQueue.main.async {
+            self.recordBPMOnMain(parsed.bpm, contactDetected: parsed.contactDetected)
         }
     }
 }

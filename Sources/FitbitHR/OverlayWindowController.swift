@@ -37,6 +37,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
 
     private var panel: OverlayPanel?
     private let liveDisplay: LiveDisplayState
+    private var savePositionWorkItem: DispatchWorkItem?
 
     init(liveDisplay: LiveDisplayState) {
         self.liveDisplay = liveDisplay
@@ -133,8 +134,13 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
 
     func windowDidMove(_ notification: Notification) {
         guard let origin = panel?.frame.origin else { return }
-        UserDefaults.standard.set(origin.x, forKey: Self.originXKey)
-        UserDefaults.standard.set(origin.y, forKey: Self.originYKey)
+        savePositionWorkItem?.cancel()
+        let workItem = DispatchWorkItem {
+            UserDefaults.standard.set(origin.x, forKey: Self.originXKey)
+            UserDefaults.standard.set(origin.y, forKey: Self.originYKey)
+        }
+        savePositionWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: workItem)
     }
 }
 

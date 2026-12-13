@@ -118,7 +118,7 @@ struct PopoverView: View {
                 }
             }
 
-            if let endDate = manager.sessionEndDate, !manager.isDemoMode {
+            if let endDate = manager.sessionEndDate {
                 HStack(spacing: 5) {
                     Image(systemName: "timer")
                         .font(.caption2)
@@ -404,49 +404,31 @@ struct PopoverView: View {
     // MARK: - Footer
 
     private var footerSection: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Toggle("Launch at login", isOn: $launchAtLogin)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .onChange(of: launchAtLogin) { enabled in
-                        do {
-                            if enabled {
-                                try SMAppService.mainApp.register()
-                            } else {
-                                try SMAppService.mainApp.unregister()
-                            }
-                        } catch {
-                            launchAtLogin = (SMAppService.mainApp.status == .enabled)
-                        }
-                    }
-
-                Spacer()
-            }
-
-            HStack {
-                Button {
-                    manager.toggleDemoMode()
-                } label: {
-                    Label(
-                        manager.isDemoMode ? "Stop Demo" : "Demo Mode",
-                        systemImage: manager.isDemoMode ? "stop.circle" : "waveform.path.ecg"
-                    )
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(manager.isDemoMode ? .orange : .secondary)
-
-                Spacer()
-
-                Button("Quit") {
-                    NSApplication.shared.terminate(nil)
-                }
-                .buttonStyle(.plain)
+        HStack {
+            Toggle("Launch at login", isOn: $launchAtLogin)
+                .toggleStyle(.checkbox)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .onChange(of: launchAtLogin) { enabled in
+                    do {
+                        if enabled {
+                            try SMAppService.mainApp.register()
+                        } else {
+                            try SMAppService.mainApp.unregister()
+                        }
+                    } catch {
+                        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+                    }
+                }
+
+            Spacer()
+
+            Button("Quit") {
+                NSApplication.shared.terminate(nil)
             }
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 
