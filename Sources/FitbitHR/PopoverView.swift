@@ -1,14 +1,15 @@
-import SwiftUI
-import Charts
 import AppKit
+import Charts
 import ServiceManagement
+import SwiftUI
 
 struct PopoverView: View {
     @ObservedObject var manager: HeartRateManager
     @ObservedObject var liveDisplay: LiveDisplayState
     @ObservedObject var overlay: OverlayWindowController
 
-    @State private var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+    @State private var launchAtLogin = (SMAppService.mainApp.status == .enabled)
+    @State private var showSettings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -22,6 +23,10 @@ struct PopoverView: View {
             }
 
             overlayControlsSection
+
+            if showSettings {
+                settingsSection
+            }
 
             Divider()
             footerSection
@@ -41,9 +46,15 @@ struct PopoverView: View {
 
     private var headerSection: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 8, height: 8)
+            if case .connecting = manager.connectionState {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+            } else {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 8, height: 8)
+            }
 
             Text(manager.connectionState.statusText)
                 .font(.headline)
@@ -71,23 +82,25 @@ struct PopoverView: View {
     // MARK: - Live BPM Card
 
     private var liveBPMCard: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "heart.fill")
-                    .font(.system(size: 28))
+                    .font(.system(size: 26))
                     .foregroundStyle(liveDisplay.zone?.color ?? .red)
 
                 if let bpm = liveDisplay.bpm {
                     Text("\(bpm)")
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                        .font(.system(size: 46, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.2), value: bpm)
                     Text("BPM")
                         .font(.title3)
                         .fontWeight(.medium)
                         .foregroundStyle(.secondary)
                 } else {
                     Text("--")
-                        .font(.system(size: 48, weight: .bold, design: .rounded))
+                        .font(.system(size: 46, weight: .bold, design: .rounded))
                         .foregroundStyle(.secondary)
                     Text("waiting...")
                         .font(.subheadline)
@@ -97,13 +110,33 @@ struct PopoverView: View {
                 Spacer()
 
                 if let zone = liveDisplay.zone {
-                    Text(zone.rawValue)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(zone.color.opacity(0.16))
-                        .foregroundStyle(zone.color)
-                        .clipShape(Capsule())
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(zone.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(zone.color.opacity(0.18))
+                            .foregroundStyle(zone.color)
+                            .clipShape(Capsule())
+
+                        if let bpm = liveDisplay.bpm {
+                            Text("\(Int(round(Double(bpm) / Double(manager.maxHR) * 100)))% max")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            // 5-segment Heart Rate Zone bar
+            HStack(spacing: 3) {
+                ForEach(HeartRateZone.allCases, id: \.self) { zone in
+                    let isActive = liveDisplay.zone == zone
+                    Capsule()
+                        .fill(zone.color.opacity(isActive ? 1.0 : 0.22))
+                        .frame(height: isActive ? 5 : 3.5)
+                        .animation(.easeInOut(duration: 0.2), value: liveDisplay.zone)
                 }
             }
 
@@ -119,7 +152,7 @@ struct PopoverView: View {
             }
 
             if let endDate = manager.sessionEndDate {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Image(systemName: "timer")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -127,12 +160,18 @@ struct PopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("+1h") {
+                        manager.extendSession()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("Extend auto-disconnect timer by 1 hour")
                 }
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .background(.quaternary.opacity(0.45))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Chart & Stats
@@ -145,12 +184,13 @@ struct PopoverView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if !manager.samples.isEmpty {
-                    Button("Reset") {
+                    Button {
                         manager.clearHistory()
+                    } label: {
+                        Label("Reset", systemImage: "arrow.counterclockwise")
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
             }
 
@@ -187,16 +227,16 @@ struct PopoverView: View {
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: .automatic(desiredCount: 3))
                 }
-                .frame(height: 95)
+                .frame(height: 92)
             } else {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(.quaternary.opacity(0.3))
                     Text("Collecting live heart rate data...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .frame(height: 95)
+                .frame(height: 92)
             }
 
             HStack(spacing: 0) {
@@ -208,7 +248,7 @@ struct PopoverView: View {
             }
             .padding(.vertical, 6)
             .background(.quaternary.opacity(0.35))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -229,11 +269,14 @@ struct PopoverView: View {
     private var scannerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             if manager.connectionState == .unauthorized {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("macOS blocked Bluetooth access for FitbitHR.")
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Bluetooth access is blocked", systemImage: "hand.raised.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text("Allow PulseBar in macOS Bluetooth Privacy Settings to connect to your heart rate monitor.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button("Open Bluetooth Privacy Settings") {
+                    Button("Open Bluetooth Settings") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth") {
                             NSWorkspace.shared.open(url)
                         }
@@ -242,12 +285,17 @@ struct PopoverView: View {
                     .controlSize(.small)
                 }
                 .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.orange.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else if manager.connectionState == .bluetoothOff {
-                Text("Turn on Bluetooth in macOS System Settings to connect to your Fitbit Air.")
+                Label("Turn on Bluetooth in macOS System Settings to connect.", systemImage: "bolt.slash")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.4))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             } else {
                 if let lastName = manager.lastDeviceName,
                    case .disconnected = manager.connectionState {
@@ -256,12 +304,19 @@ struct PopoverView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "bolt.horizontal.fill")
-                            Text("Connect \(lastName) (1h)")
+                            Text("Connect \(lastName)")
+                            Spacer()
+                            Text("1h")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.white.opacity(0.2))
+                                .clipShape(Capsule())
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
+                    .controlSize(.large)
                 }
 
                 HStack {
@@ -276,10 +331,11 @@ struct PopoverView: View {
                             if case .scanning = manager.connectionState {
                                 ProgressView()
                                     .controlSize(.small)
+                                    .scaleEffect(0.75)
                                 Text("Stop Scan")
                             } else {
                                 Image(systemName: "antenna.radiowaves.left.and.right")
-                                Text("Scan for Fitbit Air")
+                                Text(manager.lastDeviceName == nil ? "Scan for HR Monitor" : "Scan Other Devices")
                             }
                         }
                     }
@@ -294,57 +350,61 @@ struct PopoverView: View {
                         .help("Show all named Bluetooth devices, not just standard Heart Rate monitors")
                 }
 
-                if manager.discoveredDevices.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("No heart rate monitors found yet.")
+                if !manager.discoveredDevices.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 6) {
+                            ForEach(manager.discoveredDevices) { device in
+                                deviceRow(device)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 160)
+                } else if manager.hasScanned || manager.lastDeviceName == nil {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(manager.connectionState == .scanning ? "Searching nearby BLE devices..." : "No heart rate monitors found.")
                             .font(.caption.weight(.medium))
-                        Text("On your phone: open Google Health → Fitbit Air → Share heart rate → enable broadcasting.")
+                        Text("Make sure heart rate broadcasting is enabled on your Fitbit Air or BLE sensor.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.4))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ScrollView {
-                        VStack(spacing: 6) {
-                            ForEach(manager.discoveredDevices) { device in
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(device.name)
-                                            .font(.subheadline.weight(.medium))
-                                            .lineLimit(1)
-                                        HStack(spacing: 6) {
-                                            Text("Signal: \(device.signalStrength)")
-                                            if device.advertisesHRService {
-                                                Text("• HR Profile")
-                                                    .foregroundStyle(.green)
-                                            }
-                                        }
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    }
-
-                                    Spacer()
-
-                                    Button("Connect") {
-                                        manager.connect(to: device)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .background(.quaternary.opacity(0.4))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 160)
+                    .background(.quaternary.opacity(0.35))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
             }
         }
+    }
+
+    private func deviceRow(_ device: DiscoveredDevice) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Label(device.signalStrength, systemImage: signalIcon(for: device.rssi))
+                    if device.advertisesHRService {
+                        Text("• HR")
+                            .foregroundStyle(.green)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button("Connect") {
+                manager.connect(to: device)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.quaternary.opacity(0.4))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     // MARK: - Overlay Controls
@@ -375,7 +435,7 @@ struct PopoverView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 34, alignment: .trailing)
                 }
-                .padding(.leading, 4)
+                .padding(.leading, 2)
 
                 HStack {
                     Toggle("Lock (click-through)", isOn: $overlay.isClickThrough)
@@ -385,26 +445,49 @@ struct PopoverView: View {
 
                     Spacer()
 
-                    Button("Reset pos") {
+                    Button("Reset Pos") {
                         overlay.resetPosition()
                     }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
-                .padding(.leading, 4)
+                .padding(.leading, 2)
             }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(.quaternary.opacity(0.35))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    // MARK: - Settings (Max HR)
+
+    private var settingsSection: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Max Heart Rate")
+                    .font(.caption.weight(.medium))
+                Text("Used for HR zone calculation")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Stepper("\(manager.maxHR) BPM", value: $manager.maxHR, in: 120...230, step: 1)
+                .font(.caption.monospacedDigit())
+                .controlSize(.small)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(.quaternary.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     // MARK: - Footer
 
     private var footerSection: some View {
-        HStack {
+        HStack(spacing: 8) {
             Toggle("Launch at login", isOn: $launchAtLogin)
                 .toggleStyle(.checkbox)
                 .font(.caption)
@@ -424,12 +507,24 @@ struct PopoverView: View {
             Spacer()
 
             Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showSettings.toggle()
+                }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Heart rate zone settings")
+
+            Button {
                 NSApplication.shared.terminate(nil)
             } label: {
                 Label("Quit", systemImage: "power")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .keyboardShortcut("q")
         }
     }
 
@@ -441,6 +536,14 @@ struct PopoverView: View {
         case .scanning, .connecting: return .orange
         case .bluetoothOff, .unauthorized, .unsupported: return .red
         case .disconnected: return .gray
+        }
+    }
+
+    private func signalIcon(for rssi: Int) -> String {
+        switch rssi {
+        case -55...0: return "wifi"
+        case -75 ..< -55: return "wifi"
+        default: return "wifi.exclamationmark"
         }
     }
 }

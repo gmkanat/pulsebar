@@ -55,7 +55,7 @@ enum ConnectionState: Equatable {
     }
 }
 
-enum HeartRateZone: String, Equatable {
+enum HeartRateZone: String, Equatable, CaseIterable {
     case resting = "Resting"
     case warmup = "Warm-up"
     case fatBurn = "Fat Burn"

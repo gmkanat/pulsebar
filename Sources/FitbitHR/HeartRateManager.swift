@@ -92,6 +92,21 @@ final class HeartRateManager: NSObject, ObservableObject {
     @Published private(set) var avgBPM: Int?
     @Published private(set) var sessionEndDate: Date?
     @Published private(set) var lastDeviceName: String?
+    @Published private(set) var hasScanned = false
+
+    @Published var maxHR: Int {
+        didSet {
+            let clamped = min(max(maxHR, 120), 230)
+            if maxHR != clamped {
+                maxHR = clamped
+                return
+            }
+            UserDefaults.standard.set(maxHR, forKey: Self.maxHRKey)
+            if let bpm = liveDisplay.bpm {
+                liveDisplay.update(bpm: bpm, zone: HeartRateZone.forBPM(bpm, maxHR: maxHR))
+            }
+        }
+    }
 
     @Published var showAllBLEDevices = false {
         didSet {
@@ -107,7 +122,6 @@ final class HeartRateManager: NSObject, ObservableObject {
         }
     }
 
-    private let maxHR: Int
     private var isPopoverOpen = false
     private var history = SessionHistory(capacity: 300)
 
@@ -205,6 +219,14 @@ final class HeartRateManager: NSObject, ObservableObject {
         }
     }
 
+    /// Resets the auto-disconnect timer to a fresh 1 hour from now.
+    func extendSession() {
+        bleQueue.async { [weak self] in
+            guard let self, self.connectedPeripheral != nil else { return }
+            self.startSessionTimer()
+        }
+    }
+
     func clearHistory() {
         history.clear()
         samples.removeAll(keepingCapacity: true)
@@ -243,6 +265,7 @@ final class HeartRateManager: NSObject, ObservableObject {
         let includeAll = includeAllBLEDevices
 
         DispatchQueue.main.async {
+            self.hasScanned = true
             self.discoveredDevices.removeAll()
             if !self.connectionState.isConnected {
                 self.connectionState = .scanning

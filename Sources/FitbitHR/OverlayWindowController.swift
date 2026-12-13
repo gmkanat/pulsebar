@@ -79,7 +79,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
                 onResetPosition: { [weak self] in self?.resetPosition() }
             )
             let hosting = NSHostingView(rootView: rootView)
-            let rect = NSRect(origin: .zero, size: NSSize(width: 152, height: 46))
+            let rect = NSRect(origin: .zero, size: NSSize(width: 212, height: 46))
 
             let newPanel = OverlayPanel(
                 contentRect: rect,
@@ -155,38 +155,55 @@ struct OverlayPillView: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: liveDisplay.bpm != nil ? "heart.fill" : "heart")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(liveDisplay.zone?.color ?? .red)
 
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(liveDisplay.bpm.map(String.init) ?? "--")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.2), value: liveDisplay.bpm)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.white)
 
                 Text("BPM")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+
+            if let zone = liveDisplay.zone {
+                Text(zone.rawValue)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(zone.color.opacity(0.24))
+                    .foregroundStyle(zone.color)
+                    .clipShape(Capsule())
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .frame(width: 152, height: 46)
+        .frame(width: 212, height: 46)
         .background(
-            Capsule()
-                .fill(.black.opacity(0.75))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(
-                            (liveDisplay.zone?.color ?? .white).opacity(0.35),
-                            lineWidth: 1
-                        )
-                )
+            ZStack {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(.black.opacity(0.48))
+            }
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        (liveDisplay.zone?.color ?? .white).opacity(0.32),
+                        lineWidth: 1
+                    )
+            )
         )
+        .environment(\.colorScheme, .dark)
         .contextMenu {
             Button("Lock Position (Click-Through)", action: onLock)
             Button("Reset Position", action: onResetPosition)
