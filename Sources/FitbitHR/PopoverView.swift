@@ -12,6 +12,7 @@ struct PopoverView: View {
     @State private var showSettings = false
     @State private var pulseScale: CGFloat = 1.0
     @State private var hoveredDeviceID: UUID?
+    @State private var hoveredSample: HeartRateSample?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -71,10 +72,22 @@ struct PopoverView: View {
                     .shadow(color: manager.connectionState.isConnected ? .green.opacity(0.6) : .clear, radius: 3)
             }
 
-            Text(manager.connectionState.statusText)
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if case .disconnected = manager.connectionState {
+                Text("PulseBar")
+                    .font(.headline)
+                Text("Idle")
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary.opacity(0.7))
+                    .foregroundStyle(.secondary)
+                    .clipShape(Capsule())
+            } else {
+                Text(manager.connectionState.statusText)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
 
             Spacer()
 
@@ -206,8 +219,20 @@ struct PopoverView: View {
                 Label("Live Trend", systemImage: "waveform.path.ecg")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+
                 Spacer()
-                if !manager.samples.isEmpty {
+
+                if let hovered = hoveredSample {
+                    HStack(spacing: 4) {
+                        Text("\(hovered.bpm) BPM")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.primary)
+                        Text("· \(hovered.timestamp, format: .dateTime.hour().minute().second())")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .transition(.opacity)
+                } else if !manager.samples.isEmpty {
                     Button {
                         manager.clearHistory()
                     } label: {
@@ -248,7 +273,25 @@ struct PopoverView: View {
                         .interpolationMethod(.catmullRom)
                     }
 
-                    if let latest = manager.samples.last {
+                    if let hovered = hoveredSample {
+                        RuleMark(x: .value("Time", hovered.timestamp))
+                            .foregroundStyle(.secondary.opacity(0.45))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 2]))
+
+                        PointMark(
+                            x: .value("Time", hovered.timestamp),
+                            y: .value("BPM", hovered.bpm)
+                        )
+                        .foregroundStyle(.white)
+                        .symbolSize(52)
+
+                        PointMark(
+                            x: .value("Time", hovered.timestamp),
+                            y: .value("BPM", hovered.bpm)
+                        )
+                        .foregroundStyle(accent)
+                        .symbolSize(26)
+                    } else if let latest = manager.samples.last {
                         PointMark(
                             x: .value("Time", latest.timestamp),
                             y: .value("BPM", latest.bpm)
@@ -267,7 +310,26 @@ struct PopoverView: View {
                             .font(.caption2.monospacedDigit())
                     }
                 }
-                .frame(height: 96)
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        Rectangle()
+                            .fill(.clear)
+                            .contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    let originX = geo[proxy.plotAreaFrame].origin.x
+                                    let xPos = location.x - originX
+                                    if let date: Date = proxy.value(atX: xPos) {
+                                        hoveredSample = nearestSample(to: date)
+                                    }
+                                case .ended:
+                                    hoveredSample = nil
+                                }
+                            }
+                    }
+                }
+                .frame(height: 98)
                 .padding(.top, 2)
             } else {
                 ZStack {
@@ -525,10 +587,9 @@ struct PopoverView: View {
                     }
 
                     HStack {
-                        Toggle("Lock (click-through)", isOn: $overlay.isClickThrough)
+                        Toggle("Zone badge", isOn: $overlay.showZoneBadge)
                             .toggleStyle(.checkbox)
                             .font(.caption)
-                            .help("Pass clicks through the overlay so it never blocks video controls")
 
                         Spacer()
 
@@ -538,6 +599,11 @@ struct PopoverView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
                     }
+
+                    Toggle("Lock (click-through)", isOn: $overlay.isClickThrough)
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        .help("Pass clicks through the overlay so it never blocks video controls")
 
                     if overlay.isClickThrough {
                         Text("Overlay is locked — uncheck to drag or reposition.")
@@ -573,27 +639,26 @@ struct PopoverView: View {
                     .controlSize(.small)
             }
 
-            HStack(spacing: 6) {
-                zoneChip(.fatBurn)
-                zoneChip(.cardio)
-                zoneChip(.peak)
+            VStack(spacing: 4) {
+                ForEach(HeartRateZone.allCases, id: \.self) { zone in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(zone.color)
+                            .frame(width: 6, height: 6)
+                        Text(zone.rawValue)
+                            .font(.caption2.weight(.medium))
+                        Spacer()
+                        Text("\(zone.bpmRange(maxHR: manager.maxHR)) BPM")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
+            .padding(.top, 2)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .surfaceCard()
-    }
-
-    private func zoneChip(_ zone: HeartRateZone) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(zone.color)
-                .frame(width: 6, height: 6)
-            Text("\(zone.rawValue) \(zone.bpmRange(maxHR: manager.maxHR))")
-                .font(.system(size: 9.5).monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Footer
@@ -649,6 +714,12 @@ struct PopoverView: View {
         case .scanning, .connecting: return .orange
         case .bluetoothOff, .unauthorized, .unsupported: return .red
         case .disconnected: return .gray
+        }
+    }
+
+    private func nearestSample(to date: Date) -> HeartRateSample? {
+        manager.samples.min {
+            abs($0.timestamp.timeIntervalSince(date)) < abs($1.timestamp.timeIntervalSince(date))
         }
     }
 }

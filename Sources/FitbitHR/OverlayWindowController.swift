@@ -10,6 +10,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
     private static let showOverlayKey = "FitbitHR.showOverlay"
     private static let clickThroughKey = "FitbitHR.overlayClickThrough"
     private static let opacityKey = "FitbitHR.overlayOpacity"
+    private static let showZoneBadgeKey = "FitbitHR.overlayShowZoneBadge"
     private static let originXKey = "FitbitHR.overlayOriginX"
     private static let originYKey = "FitbitHR.overlayOriginY"
 
@@ -35,6 +36,12 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
         }
     }
 
+    @Published var showZoneBadge: Bool {
+        didSet {
+            UserDefaults.standard.set(showZoneBadge, forKey: Self.showZoneBadgeKey)
+        }
+    }
+
     private var panel: OverlayPanel?
     private let liveDisplay: LiveDisplayState
     private var savePositionWorkItem: DispatchWorkItem?
@@ -45,6 +52,11 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
         self.isClickThrough = UserDefaults.standard.bool(forKey: Self.clickThroughKey)
         let savedOpacity = UserDefaults.standard.double(forKey: Self.opacityKey)
         self.opacity = savedOpacity >= 0.3 ? savedOpacity : 0.90
+        if UserDefaults.standard.object(forKey: Self.showZoneBadgeKey) != nil {
+            self.showZoneBadge = UserDefaults.standard.bool(forKey: Self.showZoneBadgeKey)
+        } else {
+            self.showZoneBadge = true
+        }
         super.init()
 
         if isVisible {
@@ -74,6 +86,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
         if panel == nil {
             let rootView = OverlayPillView(
                 liveDisplay: liveDisplay,
+                overlay: self,
                 onLock: { [weak self] in self?.isClickThrough = true },
                 onHide: { [weak self] in self?.isVisible = false },
                 onResetPosition: { [weak self] in self?.resetPosition() }
@@ -148,11 +161,13 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
 /// Zero per-second CoreAnimation wakeups.
 struct OverlayPillView: View {
     @ObservedObject var liveDisplay: LiveDisplayState
+    @ObservedObject var overlay: OverlayWindowController
     let onLock: () -> Void
     let onHide: () -> Void
     let onResetPosition: () -> Void
 
     @State private var pulseScale: CGFloat = 1.0
+    @State private var isHovered = false
 
     var body: some View {
         let activeColor = liveDisplay.zone?.color ?? .red
@@ -181,7 +196,7 @@ struct OverlayPillView: View {
                     .foregroundStyle(.white.opacity(0.65))
             }
 
-            if let zone = liveDisplay.zone {
+            if overlay.showZoneBadge, let zone = liveDisplay.zone {
                 Text(zone.rawValue)
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .lineLimit(1)
@@ -196,7 +211,7 @@ struct OverlayPillView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .frame(minWidth: 128, maxWidth: 216, minHeight: 44, maxHeight: 44)
+        .frame(minWidth: 124, maxWidth: 216, minHeight: 44, maxHeight: 44)
         .background(
             ZStack {
                 Capsule().fill(.ultraThinMaterial)
@@ -204,7 +219,7 @@ struct OverlayPillView: View {
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [.white.opacity(0.12), .clear],
+                            colors: [.white.opacity(isHovered ? 0.18 : 0.12), .clear],
                             startPoint: .top,
                             endPoint: .center
                         )
@@ -213,13 +228,17 @@ struct OverlayPillView: View {
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        (liveDisplay.zone?.color ?? .white).opacity(0.32),
-                        lineWidth: 1
+                        (liveDisplay.zone?.color ?? .white).opacity(isHovered ? 0.55 : 0.32),
+                        lineWidth: isHovered ? 1.25 : 1
                     )
             )
         )
-        .animation(.easeInOut(duration: 0.2), value: liveDisplay.zone)
+        .animation(.easeInOut(duration: 0.18), value: liveDisplay.zone)
+        .animation(.easeInOut(duration: 0.15), value: isHovered)
         .environment(\.colorScheme, .dark)
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .onChange(of: liveDisplay.bpm) { newBPM in
             guard newBPM != nil else { return }
             withAnimation(.spring(response: 0.16, dampingFraction: 0.45)) {
@@ -232,6 +251,14 @@ struct OverlayPillView: View {
             }
         }
         .contextMenu {
+            Button {
+                overlay.showZoneBadge.toggle()
+            } label: {
+                Label(
+                    overlay.showZoneBadge ? "Compact Mode (Hide Zone)" : "Show Zone Badge",
+                    systemImage: overlay.showZoneBadge ? "rectangle.compress.vertical" : "tag"
+                )
+            }
             Button(action: onLock) {
                 Label("Lock Position (Click-Through)", systemImage: "lock")
             }
