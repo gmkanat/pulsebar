@@ -36,9 +36,6 @@ struct MenuBarLabel: View {
             if let bpm = liveDisplay.bpm {
                 Text("\(bpm)")
                     .monospacedDigit()
-            } else {
-                Text("--")
-                    .monospacedDigit()
             }
         }
     }
