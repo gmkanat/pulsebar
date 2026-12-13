@@ -79,7 +79,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
                 onResetPosition: { [weak self] in self?.resetPosition() }
             )
             let hosting = NSHostingView(rootView: rootView)
-            let rect = NSRect(origin: .zero, size: NSSize(width: 212, height: 46))
+            let rect = NSRect(origin: .zero, size: NSSize(width: 216, height: 46))
 
             let newPanel = OverlayPanel(
                 contentRect: rect,
@@ -152,11 +152,17 @@ struct OverlayPillView: View {
     let onHide: () -> Void
     let onResetPosition: () -> Void
 
+    @State private var pulseScale: CGFloat = 1.0
+
     var body: some View {
+        let activeColor = liveDisplay.zone?.color ?? .red
+
         HStack(spacing: 8) {
             Image(systemName: liveDisplay.bpm != nil ? "heart.fill" : "heart")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(liveDisplay.zone?.color ?? .red)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(activeColor)
+                .scaleEffect(pulseScale)
+                .shadow(color: activeColor.opacity(0.45), radius: 4)
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(liveDisplay.bpm.map(String.init) ?? "--")
@@ -185,15 +191,24 @@ struct OverlayPillView: View {
                     .background(zone.color.opacity(0.24))
                     .foregroundStyle(zone.color)
                     .clipShape(Capsule())
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .frame(width: 212, height: 46)
+        .frame(minWidth: 128, maxWidth: 216, minHeight: 44, maxHeight: 44)
         .background(
             ZStack {
                 Capsule().fill(.ultraThinMaterial)
-                Capsule().fill(.black.opacity(0.48))
+                Capsule().fill(.black.opacity(0.50))
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [.white.opacity(0.12), .clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
             }
             .overlay(
                 Capsule()
@@ -203,12 +218,30 @@ struct OverlayPillView: View {
                     )
             )
         )
+        .animation(.easeInOut(duration: 0.2), value: liveDisplay.zone)
         .environment(\.colorScheme, .dark)
+        .onChange(of: liveDisplay.bpm) { newBPM in
+            guard newBPM != nil else { return }
+            withAnimation(.spring(response: 0.16, dampingFraction: 0.45)) {
+                pulseScale = 1.15
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    pulseScale = 1.0
+                }
+            }
+        }
         .contextMenu {
-            Button("Lock Position (Click-Through)", action: onLock)
-            Button("Reset Position", action: onResetPosition)
+            Button(action: onLock) {
+                Label("Lock Position (Click-Through)", systemImage: "lock")
+            }
+            Button(action: onResetPosition) {
+                Label("Reset Position", systemImage: "arrow.counterclockwise")
+            }
             Divider()
-            Button("Hide Overlay", action: onHide)
+            Button(action: onHide) {
+                Label("Hide Overlay", systemImage: "eye.slash")
+            }
         }
     }
 }

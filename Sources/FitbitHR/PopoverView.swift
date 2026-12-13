@@ -10,6 +10,8 @@ struct PopoverView: View {
 
     @State private var launchAtLogin = (SMAppService.mainApp.status == .enabled)
     @State private var showSettings = false
+    @State private var pulseScale: CGFloat = 1.0
+    @State private var hoveredDeviceID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -26,19 +28,31 @@ struct PopoverView: View {
 
             if showSettings {
                 settingsSection
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             Divider()
             footerSection
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 332)
         .onAppear {
             manager.setPopoverOpen(true)
             launchAtLogin = (SMAppService.mainApp.status == .enabled)
         }
         .onDisappear {
             manager.setPopoverOpen(false)
+        }
+        .onChange(of: liveDisplay.bpm) { newBPM in
+            guard newBPM != nil else { return }
+            withAnimation(.spring(response: 0.16, dampingFraction: 0.45)) {
+                pulseScale = 1.15
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                withAnimation(.easeOut(duration: 0.22)) {
+                    pulseScale = 1.0
+                }
+            }
         }
     }
 
@@ -54,6 +68,7 @@ struct PopoverView: View {
                 Circle()
                     .fill(statusColor)
                     .frame(width: 8, height: 8)
+                    .shadow(color: manager.connectionState.isConnected ? .green.opacity(0.6) : .clear, radius: 3)
             }
 
             Text(manager.connectionState.statusText)
@@ -82,38 +97,43 @@ struct PopoverView: View {
     // MARK: - Live BPM Card
 
     private var liveBPMCard: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 26))
-                    .foregroundStyle(liveDisplay.zone?.color ?? .red)
+        let activeColor = liveDisplay.zone?.color ?? .red
 
-                if let bpm = liveDisplay.bpm {
-                    Text("\(bpm)")
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .animation(.easeOut(duration: 0.2), value: bpm)
-                    Text("BPM")
-                        .font(.title3)
-                        .fontWeight(.medium)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("--")
-                        .font(.system(size: 46, weight: .bold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                    Text("waiting...")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        return VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(activeColor)
+                    .scaleEffect(pulseScale)
+                    .shadow(color: activeColor.opacity(0.35), radius: 6, y: 1)
+
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if let bpm = liveDisplay.bpm {
+                        Text("\(bpm)")
+                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(.easeOut(duration: 0.2), value: bpm)
+                        Text("BPM")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("--")
+                            .font(.system(size: 46, weight: .bold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        Text("waiting...")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Spacer()
 
                 if let zone = liveDisplay.zone {
-                    VStack(alignment: .trailing, spacing: 2) {
+                    VStack(alignment: .trailing, spacing: 3) {
                         Text(zone.rawValue)
                             .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 9)
                             .padding(.vertical, 3)
                             .background(zone.color.opacity(0.18))
                             .foregroundStyle(zone.color)
@@ -121,22 +141,25 @@ struct PopoverView: View {
 
                         if let bpm = liveDisplay.bpm {
                             Text("\(Int(round(Double(bpm) / Double(manager.maxHR) * 100)))% max")
-                                .font(.caption2)
-                                .monospacedDigit()
+                                .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
 
-            // 5-segment Heart Rate Zone bar
-            HStack(spacing: 3) {
-                ForEach(HeartRateZone.allCases, id: \.self) { zone in
-                    let isActive = liveDisplay.zone == zone
-                    Capsule()
-                        .fill(zone.color.opacity(isActive ? 1.0 : 0.22))
-                        .frame(height: isActive ? 5 : 3.5)
-                        .animation(.easeInOut(duration: 0.2), value: liveDisplay.zone)
+            VStack(spacing: 4) {
+                ZoneProgressBar(activeZone: liveDisplay.zone, maxHR: manager.maxHR)
+
+                if let zone = liveDisplay.zone {
+                    HStack {
+                        Text("\(zone.rawValue) zone")
+                        Spacer()
+                        Text("\(zone.bpmRange(maxHR: manager.maxHR)) BPM")
+                            .monospacedDigit()
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
             }
 
@@ -149,9 +172,11 @@ struct PopoverView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
+                .padding(.top, 2)
             }
 
             if let endDate = manager.sessionEndDate {
+                Divider().opacity(0.5)
                 HStack(spacing: 6) {
                     Image(systemName: "timer")
                         .font(.caption2)
@@ -170,8 +195,7 @@ struct PopoverView: View {
             }
         }
         .padding(12)
-        .background(.quaternary.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .surfaceCard(tint: liveDisplay.zone?.color)
     }
 
     // MARK: - Chart & Stats
@@ -179,7 +203,7 @@ struct PopoverView: View {
     private var chartSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Live Trend")
+                Label("Live Trend", systemImage: "waveform.path.ecg")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -199,64 +223,85 @@ struct PopoverView: View {
                 let maxVal = (manager.maxBPM ?? 120) + 8
                 let accent = liveDisplay.zone?.color ?? .red
 
-                Chart(manager.samples) { sample in
-                    AreaMark(
-                        x: .value("Time", sample.timestamp),
-                        yStart: .value("Base", minVal),
-                        yEnd: .value("BPM", sample.bpm)
-                    )
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [accent.opacity(0.28), accent.opacity(0.02)],
-                            startPoint: .top,
-                            endPoint: .bottom
+                Chart {
+                    ForEach(manager.samples) { sample in
+                        AreaMark(
+                            x: .value("Time", sample.timestamp),
+                            yStart: .value("Base", minVal),
+                            yEnd: .value("BPM", sample.bpm)
                         )
-                    )
-                    .interpolationMethod(.catmullRom)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [accent.opacity(0.28), accent.opacity(0.02)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .interpolationMethod(.catmullRom)
 
-                    LineMark(
-                        x: .value("Time", sample.timestamp),
-                        y: .value("BPM", sample.bpm)
-                    )
-                    .foregroundStyle(accent)
-                    .lineStyle(StrokeStyle(lineWidth: 2))
-                    .interpolationMethod(.catmullRom)
+                        LineMark(
+                            x: .value("Time", sample.timestamp),
+                            y: .value("BPM", sample.bpm)
+                        )
+                        .foregroundStyle(accent)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .interpolationMethod(.catmullRom)
+                    }
+
+                    if let latest = manager.samples.last {
+                        PointMark(
+                            x: .value("Time", latest.timestamp),
+                            y: .value("BPM", latest.bpm)
+                        )
+                        .foregroundStyle(accent)
+                        .symbolSize(36)
+                    }
                 }
                 .chartYScale(domain: minVal...maxVal)
                 .chartXAxis(.hidden)
                 .chartYAxis {
-                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3))
+                    AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) {
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                            .foregroundStyle(.secondary.opacity(0.25))
+                        AxisValueLabel()
+                            .font(.caption2.monospacedDigit())
+                    }
                 }
-                .frame(height: 92)
+                .frame(height: 96)
+                .padding(.top, 2)
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(.quaternary.opacity(0.3))
+                        .fill(.quaternary.opacity(0.25))
                     Text("Collecting live heart rate data...")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .frame(height: 92)
+                .frame(height: 96)
             }
 
             HStack(spacing: 0) {
-                statBox(title: "Min", value: manager.minBPM)
-                Divider().frame(height: 24)
-                statBox(title: "Avg", value: manager.avgBPM)
-                Divider().frame(height: 24)
-                statBox(title: "Max", value: manager.maxBPM)
+                statBox(title: "Min", value: manager.minBPM, icon: "arrow.down", tint: .blue)
+                Divider().frame(height: 26)
+                statBox(title: "Avg", value: manager.avgBPM, icon: "waveform", tint: .secondary)
+                Divider().frame(height: 26)
+                statBox(title: "Max", value: manager.maxBPM, icon: "arrow.up", tint: .orange)
             }
-            .padding(.vertical, 6)
-            .background(.quaternary.opacity(0.35))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.vertical, 7)
+            .surfaceCard(cornerRadius: 9)
         }
     }
 
-    private func statBox(title: String, value: Int?) -> some View {
+    private func statBox(title: String, value: Int?, icon: String, tint: Color) -> some View {
         VStack(spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(tint.opacity(0.85))
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
             Text(value.map(String.init) ?? "--")
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
@@ -264,7 +309,7 @@ struct PopoverView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Scanner
+    // MARK: - Scanner / Idle
 
     private var scannerSection: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -284,39 +329,64 @@ struct PopoverView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.orange.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .surfaceCard(tint: .orange)
             } else if manager.connectionState == .bluetoothOff {
-                Label("Turn on Bluetooth in macOS System Settings to connect.", systemImage: "bolt.slash")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.4))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.slash.fill")
+                        .foregroundStyle(.red)
+                    Text("Turn on Bluetooth in macOS System Settings to connect.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .surfaceCard(tint: .red)
             } else {
                 if let lastName = manager.lastDeviceName,
                    case .disconnected = manager.connectionState {
-                    Button {
-                        manager.connectToLastDevice()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.horizontal.fill")
-                            Text("Connect \(lastName)")
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.red.opacity(0.14))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: "heart.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(.red)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Ready to connect")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Bluetooth stays idle until you start")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                             Spacer()
-                            Text("1h")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.white.opacity(0.2))
-                                .clipShape(Capsule())
                         }
-                        .frame(maxWidth: .infinity)
+
+                        Button {
+                            manager.connectToLastDevice()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt.horizontal.fill")
+                                Text("Connect \(lastName)")
+                                Spacer()
+                                Text("1h session")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(.white.opacity(0.2))
+                                    .clipShape(Capsule())
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .padding(12)
+                    .surfaceCard()
                 }
 
                 HStack {
@@ -358,7 +428,7 @@ struct PopoverView: View {
                             }
                         }
                     }
-                    .frame(maxHeight: 160)
+                    .frame(maxHeight: 164)
                 } else if manager.hasScanned || manager.lastDeviceName == nil {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(manager.connectionState == .scanning ? "Searching nearby BLE devices..." : "No heart rate monitors found.")
@@ -367,30 +437,38 @@ struct PopoverView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(10)
+                    .padding(11)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.quaternary.opacity(0.35))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .surfaceCard(cornerRadius: 9)
                 }
             }
         }
     }
 
     private func deviceRow(_ device: DiscoveredDevice) -> some View {
-        HStack(spacing: 8) {
+        let isHovered = hoveredDeviceID == device.id
+
+        return HStack(spacing: 10) {
+            SignalBarsView(rssi: device.rssi)
+
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.name)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Label(device.signalStrength, systemImage: signalIcon(for: device.rssi))
+                HStack(spacing: 5) {
+                    Text(device.name)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                     if device.advertisesHRService {
-                        Text("• HR")
+                        Text("HR")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.green.opacity(0.18))
                             .foregroundStyle(.green)
+                            .clipShape(Capsule())
                     }
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                Text("Signal: \(device.signalStrength)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Spacer()
@@ -402,19 +480,28 @@ struct PopoverView: View {
             .controlSize(.small)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(.quaternary.opacity(0.4))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(isHovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isHovered ? 0.14 : 0.06), lineWidth: 1)
+        )
+        .onHover { hovering in
+            hoveredDeviceID = hovering ? device.id : nil
+        }
     }
 
     // MARK: - Overlay Controls
 
     private var overlayControlsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: $overlay.isVisible) {
+        VStack(alignment: .leading, spacing: 9) {
+            Toggle(isOn: $overlay.isVisible.animation(.easeInOut(duration: 0.18))) {
                 HStack(spacing: 6) {
                     Image(systemName: "pip.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(overlay.isVisible ? Color.accentColor : .secondary)
                     Text("Floating Full-Screen Overlay")
                         .font(.subheadline)
                 }
@@ -423,65 +510,90 @@ struct PopoverView: View {
             .controlSize(.small)
 
             if overlay.isVisible {
-                HStack(spacing: 8) {
-                    Text("Opacity")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Slider(value: $overlay.opacity, in: 0.30...1.0)
-                        .controlSize(.small)
-                    Text("\(Int(round(overlay.opacity * 100)))%")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .frame(width: 34, alignment: .trailing)
-                }
-                .padding(.leading, 2)
-
-                HStack {
-                    Toggle("Lock (click-through)", isOn: $overlay.isClickThrough)
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-                        .help("Pass clicks through the overlay so it never blocks video controls")
-
-                    Spacer()
-
-                    Button("Reset Pos") {
-                        overlay.resetPosition()
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 8) {
+                        Text("Opacity")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Slider(value: $overlay.opacity, in: 0.30...1.0)
+                            .controlSize(.small)
+                        Text("\(Int(round(overlay.opacity * 100)))%")
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, alignment: .trailing)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+
+                    HStack {
+                        Toggle("Lock (click-through)", isOn: $overlay.isClickThrough)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                            .help("Pass clicks through the overlay so it never blocks video controls")
+
+                        Spacer()
+
+                        Button("Reset Pos") {
+                            overlay.resetPosition()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    if overlay.isClickThrough {
+                        Text("Overlay is locked — uncheck to drag or reposition.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.leading, 2)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
-        .background(.quaternary.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 10)
+        .surfaceCard()
     }
 
     // MARK: - Settings (Max HR)
 
     private var settingsSection: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Max Heart Rate")
-                    .font(.caption.weight(.medium))
-                Text("Used for HR zone calculation")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Max Heart Rate")
+                        .font(.caption.weight(.semibold))
+                    Text("Calibrates your 5 HR zones")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Stepper("\(manager.maxHR) BPM", value: $manager.maxHR, in: 120...230, step: 1)
+                    .font(.caption.monospacedDigit())
+                    .controlSize(.small)
             }
 
-            Spacer()
-
-            Stepper("\(manager.maxHR) BPM", value: $manager.maxHR, in: 120...230, step: 1)
-                .font(.caption.monospacedDigit())
-                .controlSize(.small)
+            HStack(spacing: 6) {
+                zoneChip(.fatBurn)
+                zoneChip(.cardio)
+                zoneChip(.peak)
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(.quaternary.opacity(0.35))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .surfaceCard()
+    }
+
+    private func zoneChip(_ zone: HeartRateZone) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(zone.color)
+                .frame(width: 6, height: 6)
+            Text("\(zone.rawValue) \(zone.bpmRange(maxHR: manager.maxHR))")
+                .font(.system(size: 9.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Footer
@@ -507,11 +619,12 @@ struct PopoverView: View {
             Spacer()
 
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
+                withAnimation(.easeInOut(duration: 0.16)) {
                     showSettings.toggle()
                 }
             } label: {
                 Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(showSettings ? Color.accentColor : .primary)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -536,14 +649,6 @@ struct PopoverView: View {
         case .scanning, .connecting: return .orange
         case .bluetoothOff, .unauthorized, .unsupported: return .red
         case .disconnected: return .gray
-        }
-    }
-
-    private func signalIcon(for rssi: Int) -> String {
-        switch rssi {
-        case -55...0: return "wifi"
-        case -75 ..< -55: return "wifi"
-        default: return "wifi.exclamationmark"
         }
     }
 }

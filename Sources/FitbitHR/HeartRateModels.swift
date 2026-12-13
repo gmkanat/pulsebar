@@ -82,4 +82,15 @@ enum HeartRateZone: String, Equatable, CaseIterable {
         case .peak: return .red
         }
     }
+
+    func bpmRange(maxHR: Int) -> String {
+        let m = Double(max(maxHR, 100))
+        switch self {
+        case .resting: return "< \(Int(m * 0.50))"
+        case .warmup:  return "\(Int(m * 0.50))–\(Int(m * 0.60) - 1)"
+        case .fatBurn: return "\(Int(m * 0.60))–\(Int(m * 0.70) - 1)"
+        case .cardio:  return "\(Int(m * 0.70))–\(Int(m * 0.85) - 1)"
+        case .peak:    return "\(Int(m * 0.85))+"
+        }
+    }
 }
