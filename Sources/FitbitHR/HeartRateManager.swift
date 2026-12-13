@@ -142,7 +142,7 @@ final class HeartRateManager: NSObject, ObservableObject {
 
     override init() {
         let savedMaxHR = UserDefaults.standard.integer(forKey: Self.maxHRKey)
-        self.maxHR = savedMaxHR > 0 ? savedMaxHR : 190
+        self.maxHR = savedMaxHR > 0 ? min(max(savedMaxHR, 120), 230) : 190
         if UserDefaults.standard.string(forKey: Self.lastDeviceUUIDKey) != nil {
             self.lastDeviceName = UserDefaults.standard.string(forKey: Self.lastDeviceNameKey) ?? "Fitbit Air"
         }
@@ -240,9 +240,12 @@ final class HeartRateManager: NSObject, ObservableObject {
     private func observeSystemSleep() {
         let nc = NSWorkspace.shared.notificationCenter
 
-        // Disconnect completely before macOS sleeps so BLE never triggers bluetooth-pcie wake loops
+        // Disconnect synchronously before macOS sleeps so BLE never triggers bluetooth-pcie wake loops
         let willSleepObs = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.disconnect()
+            guard let self else { return }
+            self.bleQueue.sync {
+                self.disconnectOnBLEQueue()
+            }
         }
 
         // Stop active scanning if the display sleeps
@@ -322,6 +325,11 @@ final class HeartRateManager: NSObject, ObservableObject {
         scheduleConnectTimeout(for: peripheral)
 
         DispatchQueue.main.async {
+            // Clear stale session chart data if the previous reading was more than 5 minutes ago
+            if let lastTimestamp = self.history.samples.last?.timestamp,
+               Date().timeIntervalSince(lastTimestamp) > 300 {
+                self.clearHistory()
+            }
             self.connectionState = .connecting(displayName)
         }
         centralManager.connect(peripheral, options: nil)
@@ -508,6 +516,11 @@ extension HeartRateManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral.identifier == connectedPeripheral?.identifier else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+
         connectTimeoutWorkItem?.cancel()
         connectTimeoutWorkItem = nil
 
@@ -525,10 +538,13 @@ extension HeartRateManager: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral.identifier == connectedPeripheral?.identifier else { return }
         disconnectOnBLEQueue()
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard peripheral.identifier == connectedPeripheral?.identifier else { return }
+
         let withinSession = sessionDeadline.map { Date() < $0 } ?? false
         if shouldAutoReconnect && withinSession && central.state == .poweredOn {
             let name = peripheral.name ?? "Fitbit Air"

@@ -43,6 +43,7 @@ struct PopoverView: View {
         }
         .onDisappear {
             manager.setPopoverOpen(false)
+            hoveredSample = nil
         }
         .onChange(of: liveDisplay.bpm) { newBPM in
             guard newBPM != nil else { return }
