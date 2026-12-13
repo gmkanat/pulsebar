@@ -19,21 +19,22 @@ struct FitbitHRApp: App {
                 overlay: overlay
             )
         } label: {
-            MenuBarLabel(liveDisplay: manager.liveDisplay)
+            MenuBarLabel(liveDisplay: manager.liveDisplay, overlay: overlay)
         }
         .menuBarExtraStyle(.window)
     }
 }
 
-/// Observes ONLY LiveDisplayState so the menu bar redraws strictly when BPM changes.
+/// Observes LiveDisplayState and OverlayWindowController so the menu bar hides BPM when the overlay is shown.
 struct MenuBarLabel: View {
     @ObservedObject var liveDisplay: LiveDisplayState
+    @ObservedObject var overlay: OverlayWindowController
 
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: liveDisplay.bpm != nil ? "heart.fill" : "heart")
                 .symbolRenderingMode(.hierarchical)
-            if let bpm = liveDisplay.bpm {
+            if !overlay.isVisible, let bpm = liveDisplay.bpm {
                 Text("\(bpm)")
                     .monospacedDigit()
             }
