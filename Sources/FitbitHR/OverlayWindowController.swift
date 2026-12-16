@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 final class OverlayPanel: NSPanel {
@@ -45,6 +46,7 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
     private var panel: OverlayPanel?
     private let liveDisplay: LiveDisplayState
     private var savePositionWorkItem: DispatchWorkItem?
+    private var bpmCancellable: AnyCancellable?
 
     init(liveDisplay: LiveDisplayState) {
         self.liveDisplay = liveDisplay
@@ -59,11 +61,14 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
         }
         super.init()
 
-        if isVisible {
-            DispatchQueue.main.async { [weak self] in
-                self?.show()
+        // Only show the floating overlay while live BPM data is present
+        bpmCancellable = liveDisplay.$bpm
+            .map { $0 != nil }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] hasBPM in
+                self?.updateVisibility(hasBPM: hasBPM)
             }
-        }
     }
 
     func resetPosition() {
@@ -74,8 +79,9 @@ final class OverlayWindowController: NSObject, ObservableObject, NSWindowDelegat
         }
     }
 
-    private func updateVisibility() {
-        if isVisible {
+    private func updateVisibility(hasBPM: Bool? = nil) {
+        let hasLiveBPM = hasBPM ?? (liveDisplay.bpm != nil)
+        if isVisible && hasLiveBPM {
             show()
         } else {
             panel?.orderOut(nil)
